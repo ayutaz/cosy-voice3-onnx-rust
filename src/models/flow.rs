@@ -1,0 +1,209 @@
+//! Flow Matching Inference - Speech tokens to mel spectrogram
+
+use crate::config::*;
+use crate::error::Result;
+use crate::models::OnnxSession;
+use ndarray::{Array2, Array3, ArrayD, Axis};
+use std::path::Path;
+
+/// Flow inference for speech token to mel conversion
+pub struct FlowInference {
+    token_embedding: OnnxSession,
+    speaker_projection: OnnxSession,
+    pre_lookahead: OnnxSession,
+    estimator: OnnxSession,
+}
+
+impl FlowInference {
+    /// Load Flow models from ONNX files
+    ///
+    /// # Arguments
+    /// * `model_dir` - Directory containing ONNX files
+    /// * `use_gpu` - Whether to use GPU acceleration
+    pub fn load(model_dir: &Path, use_gpu: bool) -> Result<Self> {
+        let token_embedding = OnnxSession::load(
+            &model_dir.join(model_files::FLOW_TOKEN_EMBEDDING),
+            use_gpu,
+        )?;
+
+        let speaker_projection = OnnxSession::load(
+            &model_dir.join(model_files::FLOW_SPEAKER_PROJECTION),
+            use_gpu,
+        )?;
+
+        let pre_lookahead = OnnxSession::load(
+            &model_dir.join(model_files::FLOW_PRE_LOOKAHEAD),
+            use_gpu,
+        )?;
+
+        let estimator = OnnxSession::load(
+            &model_dir.join(model_files::FLOW_ESTIMATOR),
+            use_gpu,
+        )?;
+
+        Ok(Self {
+            token_embedding,
+            speaker_projection,
+            pre_lookahead,
+            estimator,
+        })
+    }
+
+    /// Generate mel spectrogram from speech tokens
+    ///
+    /// # Arguments
+    /// * `speech_tokens` - Speech tokens with shape [batch, seq_len]
+    /// * `speaker_embedding` - Normalized speaker embedding [batch, 192]
+    /// * `prompt_mel` - Optional prompt mel for conditioning [batch, 80, prompt_len]
+    /// * `n_timesteps` - Number of Euler solver timesteps
+    ///
+    /// # Returns
+    /// * Mel spectrogram with shape [batch, 80, mel_len]
+    pub fn generate_mel(
+        &self,
+        speech_tokens: &Array2<i64>,
+        speaker_embedding: &Array2<f32>,
+        prompt_mel: Option<&Array3<f32>>,
+        n_timesteps: usize,
+    ) -> Result<Array3<f32>> {
+        let batch = speech_tokens.shape()[0];
+        let seq_len = speech_tokens.shape()[1];
+
+        // 1. Token embedding
+        let token_embed = self.embed_tokens(speech_tokens)?;
+
+        // 2. Speaker projection
+        let spk_proj = self.project_speaker(speaker_embedding)?;
+
+        // 3. Pre-lookahead (with repeat interleave)
+        let h = self.pre_lookahead(&token_embed)?;
+        let mel_len = h.shape()[1]; // After repeat interleave
+
+        // 4. Prepare mu (target features from pre-lookahead output)
+        // Transpose h from [batch, mel_len, dim] to [batch, dim, mel_len]
+        let mu = h.clone().permuted_axes([0, 2, 1]);
+        // Take only first 80 dims for mel
+        let mu = mu.slice(ndarray::s![.., ..80, ..]).to_owned();
+
+        // 5. Prepare condition (prompt mel or zeros)
+        let cond = match prompt_mel {
+            Some(prompt) => {
+                // Pad or concatenate prompt mel to match mel_len
+                let prompt_len = prompt.shape()[2];
+                let mut cond = Array3::zeros((batch, 80, mel_len));
+                let copy_len = prompt_len.min(mel_len);
+                for b in 0..batch {
+                    for i in 0..80 {
+                        for j in 0..copy_len {
+                            cond[[b, i, j]] = prompt[[b, i, j]];
+                        }
+                    }
+                }
+                cond
+            }
+            None => Array3::zeros((batch, 80, mel_len)),
+        };
+
+        // 6. Create mask (all ones for valid positions)
+        let mask = Array3::ones((batch, 1, mel_len));
+
+        // 7. Euler solver
+        let mel = self.euler_solve(&mu, &spk_proj, &cond, &mask, n_timesteps)?;
+
+        Ok(mel)
+    }
+
+    /// Embed speech tokens
+    fn embed_tokens(&self, tokens: &Array2<i64>) -> Result<Array3<f32>> {
+        let tokens_dyn = tokens.clone().into_dyn();
+        let outputs = self.token_embedding.run_i64_to_f32(vec![("token", tokens_dyn)])?;
+
+        let embedded = &outputs[0];
+        let batch = embedded.shape()[0];
+        let seq_len = embedded.shape()[1];
+        let dim = embedded.shape()[2];
+
+        Ok(embedded.clone().into_shape_with_order((batch, seq_len, dim)).unwrap())
+    }
+
+    /// Project speaker embedding
+    fn project_speaker(&self, embedding: &Array2<f32>) -> Result<Array2<f32>> {
+        let embedding_dyn = embedding.clone().into_dyn();
+        let outputs = self.speaker_projection.run_f32(vec![("embedding", embedding_dyn)])?;
+
+        let projected = &outputs[0];
+        let batch = projected.shape()[0];
+        let dim = projected.shape()[1];
+
+        Ok(projected.clone().into_shape_with_order((batch, dim)).unwrap())
+    }
+
+    /// Apply pre-lookahead convolution with repeat interleave
+    fn pre_lookahead(&self, token_embed: &Array3<f32>) -> Result<Array3<f32>> {
+        let token_embed_dyn = token_embed.clone().into_dyn();
+        let outputs = self.pre_lookahead.run_f32(vec![("token_embedded", token_embed_dyn)])?;
+
+        let h = &outputs[0];
+        let batch = h.shape()[0];
+        let mel_len = h.shape()[1];
+        let dim = h.shape()[2];
+
+        Ok(h.clone().into_shape_with_order((batch, mel_len, dim)).unwrap())
+    }
+
+    /// Euler solver for flow matching
+    fn euler_solve(
+        &self,
+        mu: &Array3<f32>,
+        spk_proj: &Array2<f32>,
+        cond: &Array3<f32>,
+        mask: &Array3<f32>,
+        n_timesteps: usize,
+    ) -> Result<Array3<f32>> {
+        let batch = mu.shape()[0];
+        let mel_bins = mu.shape()[1];
+        let mel_len = mu.shape()[2];
+
+        // Initialize x with noise
+        let mut x = Array3::from_shape_fn((batch, mel_bins, mel_len), |_| {
+            rand::random::<f32>() * 2.0 - 1.0 // Uniform [-1, 1]
+        });
+
+        let dt = 1.0 / n_timesteps as f32;
+
+        for step in 0..n_timesteps {
+            let t = step as f32 / n_timesteps as f32;
+            let t_tensor = ArrayD::from_elem(ndarray::IxDyn(&[batch]), t);
+
+            // Run estimator
+            let outputs = self.estimator.run_f32(vec![
+                ("x", x.clone().into_dyn()),
+                ("mask", mask.clone().into_dyn()),
+                ("mu", mu.clone().into_dyn()),
+                ("t", t_tensor),
+                ("spks", spk_proj.clone().into_dyn()),
+                ("cond", cond.clone().into_dyn()),
+            ])?;
+
+            let velocity = &outputs[0];
+
+            // Euler step: x = x + dt * velocity
+            for b in 0..batch {
+                for i in 0..mel_bins {
+                    for j in 0..mel_len {
+                        x[[b, i, j]] += dt * velocity[[b, i, j]];
+                    }
+                }
+            }
+        }
+
+        Ok(x)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Integration tests would require actual model files
+}
