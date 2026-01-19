@@ -4,7 +4,7 @@ use crate::audio::{io::resample, MelExtractor};
 use crate::config::*;
 use crate::error::Result;
 use crate::models::OnnxSession;
-use ndarray::{Array2, Array3, Axis};
+use ndarray::{Array2, Axis};
 use std::path::Path;
 
 /// Campplus encoder for speaker embedding extraction
@@ -56,24 +56,20 @@ impl CampplusEncoder {
         let mel_3d = mel.insert_axis(Axis(0)).into_dyn();
 
         // Run inference
-        let outputs = self.session.run_f32(vec![("feat", mel_3d)])?;
+        let outputs = self.session.run_f32(vec![("input", mel_3d)])?;
 
-        // Extract embedding: average over frames to get [1, 192]
+        // Extract embedding: already [batch, 192] from model
         let embedding = &outputs[0];
-        let frames = embedding.shape()[1];
-        let embed_dim = embedding.shape()[2];
+        let batch = embedding.shape()[0];
+        let embed_dim = embedding.shape()[1];
 
-        // Average pooling over frames
-        let mut avg_embedding = Array2::zeros((1, embed_dim));
-        for i in 0..embed_dim {
-            let mut sum = 0.0;
-            for j in 0..frames {
-                sum += embedding[[0, j, i]];
-            }
-            avg_embedding[[0, i]] = sum / frames as f32;
-        }
+        // Reshape to Array2
+        let result = embedding
+            .clone()
+            .into_shape_with_order((batch, embed_dim))
+            .unwrap();
 
-        Ok(avg_embedding)
+        Ok(result)
     }
 
     /// Extract and normalize speaker embedding

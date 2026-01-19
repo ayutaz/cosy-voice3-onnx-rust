@@ -152,6 +152,7 @@ impl FlowInference {
     }
 
     /// Euler solver for flow matching
+    /// Note: The ONNX estimator model expects batch size 2
     fn euler_solve(
         &mut self,
         mu: &Array3<f32>,
@@ -160,44 +161,97 @@ impl FlowInference {
         mask: &Array3<f32>,
         n_timesteps: usize,
     ) -> Result<Array3<f32>> {
-        let batch = mu.shape()[0];
         let mel_bins = mu.shape()[1];
         let mel_len = mu.shape()[2];
 
-        // Initialize x with noise
-        let mut x = Array3::from_shape_fn((batch, mel_bins, mel_len), |_| {
+        // Initialize x with noise (batch=1)
+        let x_single = Array3::from_shape_fn((1, mel_bins, mel_len), |_| {
             rand::random::<f32>() * 2.0 - 1.0 // Uniform [-1, 1]
         });
+
+        // Duplicate to batch=2 for estimator model
+        let mut x_batch = Self::concat_batch(&x_single, &x_single);
+        let mask_batch = Self::concat_batch(mask, mask);
+        let mu_batch = Self::concat_batch(mu, mu);
+        let cond_batch = Self::concat_batch(cond, cond);
+        let spk_batch = Self::concat_batch_2d(spk_proj, spk_proj);
 
         let dt = 1.0 / n_timesteps as f32;
 
         for step in 0..n_timesteps {
             let t = step as f32 / n_timesteps as f32;
-            let t_tensor = ArrayD::from_elem(ndarray::IxDyn(&[batch]), t);
+            let t_tensor = ArrayD::from_elem(ndarray::IxDyn(&[2]), t);
 
             // Run estimator
             let outputs = self.estimator.run_f32(vec![
-                ("x", x.clone().into_dyn()),
-                ("mask", mask.clone().into_dyn()),
-                ("mu", mu.clone().into_dyn()),
+                ("x", x_batch.clone().into_dyn()),
+                ("mask", mask_batch.clone().into_dyn()),
+                ("mu", mu_batch.clone().into_dyn()),
                 ("t", t_tensor),
-                ("spks", spk_proj.clone().into_dyn()),
-                ("cond", cond.clone().into_dyn()),
+                ("spks", spk_batch.clone().into_dyn()),
+                ("cond", cond_batch.clone().into_dyn()),
             ])?;
 
             let velocity = &outputs[0];
 
             // Euler step: x = x + dt * velocity
-            for b in 0..batch {
+            for b in 0..2 {
                 for i in 0..mel_bins {
                     for j in 0..mel_len {
-                        x[[b, i, j]] += dt * velocity[[b, i, j]];
+                        x_batch[[b, i, j]] += dt * velocity[[b, i, j]];
                     }
                 }
             }
         }
 
-        Ok(x)
+        // Return only first batch
+        let result = x_batch.slice(ndarray::s![0..1, .., ..]).to_owned();
+        Ok(result)
+    }
+
+    /// Concatenate two Array3 along batch dimension
+    fn concat_batch(a: &Array3<f32>, b: &Array3<f32>) -> Array3<f32> {
+        let batch_a = a.shape()[0];
+        let batch_b = b.shape()[0];
+        let dim1 = a.shape()[1];
+        let dim2 = a.shape()[2];
+
+        let mut result = Array3::zeros((batch_a + batch_b, dim1, dim2));
+        for i in 0..batch_a {
+            for j in 0..dim1 {
+                for k in 0..dim2 {
+                    result[[i, j, k]] = a[[i, j, k]];
+                }
+            }
+        }
+        for i in 0..batch_b {
+            for j in 0..dim1 {
+                for k in 0..dim2 {
+                    result[[batch_a + i, j, k]] = b[[i, j, k]];
+                }
+            }
+        }
+        result
+    }
+
+    /// Concatenate two Array2 along batch dimension
+    fn concat_batch_2d(a: &Array2<f32>, b: &Array2<f32>) -> Array2<f32> {
+        let batch_a = a.shape()[0];
+        let batch_b = b.shape()[0];
+        let dim = a.shape()[1];
+
+        let mut result = Array2::zeros((batch_a + batch_b, dim));
+        for i in 0..batch_a {
+            for j in 0..dim {
+                result[[i, j]] = a[[i, j]];
+            }
+        }
+        for i in 0..batch_b {
+            for j in 0..dim {
+                result[[batch_a + i, j]] = b[[i, j]];
+            }
+        }
+        result
     }
 }
 

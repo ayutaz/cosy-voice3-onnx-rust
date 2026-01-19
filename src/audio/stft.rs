@@ -81,38 +81,45 @@ impl StftProcessor {
     /// # Returns
     /// * Reconstructed signal
     pub fn istft(&self, magnitude: &Array2<f32>, phase: &Array2<f32>) -> Vec<f32> {
+        use rustfft::FftPlanner;
+
         let num_frames = magnitude.shape()[1];
+        let freq_bins = magnitude.shape()[0];
         let output_len = self.n_fft + (num_frames - 1) * self.hop_length;
 
         let mut output = vec![0.0f32; output_len];
         let mut window_sum = vec![0.0f32; output_len];
 
-        let mut planner = RealFftPlanner::<f32>::new();
+        let mut planner = FftPlanner::<f32>::new();
         let ifft = planner.plan_fft_inverse(self.n_fft);
 
-        let mut input_buffer = ifft.make_input_vec();
-        let mut output_buffer = vec![0.0f32; self.n_fft];
+        let mut spectrum = vec![Complex::new(0.0f32, 0.0f32); self.n_fft];
 
         for frame_idx in 0..num_frames {
-            // Reconstruct complex spectrum from magnitude and phase
-            for bin in 0..input_buffer.len() {
-                let mag = magnitude[[bin, frame_idx]];
+            // Build full spectrum from magnitude and phase
+            // Clip magnitude to prevent numerical issues (same as Python)
+            for bin in 0..freq_bins {
+                let mag = magnitude[[bin, frame_idx]].min(100.0);
                 let ph = phase[[bin, frame_idx]];
-                input_buffer[bin] = Complex::new(mag * ph.cos(), mag * ph.sin());
+                spectrum[bin] = Complex::new(mag * ph.cos(), mag * ph.sin());
             }
 
-            // IFFT
-            ifft.process(&mut input_buffer, &mut output_buffer).unwrap();
+            // Mirror conjugate for bins n_fft/2+1 to n_fft-1
+            for bin in 1..freq_bins - 1 {
+                let mirror_bin = self.n_fft - bin;
+                spectrum[mirror_bin] = spectrum[bin].conj();
+            }
 
-            // Scale by 1/n_fft (realfft doesn't normalize)
+            // Perform IFFT in-place
+            ifft.process(&mut spectrum);
+
+            // Scale by 1/n_fft (rustfft doesn't normalize)
             let scale = 1.0 / self.n_fft as f32;
-            for sample in output_buffer.iter_mut() {
-                *sample *= scale;
-            }
 
             // Overlap-add with window
             let start = frame_idx * self.hop_length;
-            for (i, &sample) in output_buffer.iter().enumerate() {
+            for i in 0..self.n_fft {
+                let sample = spectrum[i].re * scale;
                 output[start + i] += sample * self.window[i];
                 window_sum[start + i] += self.window[i] * self.window[i];
             }
@@ -125,10 +132,7 @@ impl StftProcessor {
             }
         }
 
-        // Remove padding
-        let pad_length = self.n_fft / 2;
-        let end = output.len().saturating_sub(pad_length);
-        output[pad_length..end].to_vec()
+        output
     }
 
     /// Perform STFT and return complex spectrum as interleaved [real, imag] for ONNX

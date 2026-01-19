@@ -81,21 +81,23 @@ impl HiftVocoder {
             ("source_stft", source_stft_3d),
         ])?;
 
-        // Extract magnitude and phase
-        let output = &outputs[0];
-        let freq_bins = HIFT_N_FFT / 2 + 1;
-        let out_frames = output.shape()[2];
+        // Extract magnitude and phase (two separate outputs)
+        let magnitude_raw = &outputs[0]; // [batch, 9, out_len]
+        let phase_raw = &outputs[1]; // [batch, 9, out_len]
 
-        // Split into magnitude and phase
+        let freq_bins = magnitude_raw.shape()[1];
+        let out_frames = magnitude_raw.shape()[2];
+
+        // Process magnitude (apply exp) and phase (apply sin)
         let mut magnitude = Array2::zeros((freq_bins, out_frames));
         let mut phase = Array2::zeros((freq_bins, out_frames));
 
         for i in 0..freq_bins {
             for j in 0..out_frames {
-                // Magnitude: exp(output[:, :9, :])
-                magnitude[[i, j]] = output[[0, i, j]].exp();
-                // Phase: sin(output[:, 9:, :])
-                phase[[i, j]] = output[[0, freq_bins + i, j]].sin();
+                // Magnitude: exp(magnitude_raw)
+                magnitude[[i, j]] = magnitude_raw[[0, i, j]].exp();
+                // Phase: sin(phase_raw)
+                phase[[i, j]] = phase_raw[[0, i, j]].sin();
             }
         }
 
@@ -132,7 +134,7 @@ impl HiftVocoder {
     /// * `f0` - F0 contour with shape [batch, mel_len]
     ///
     /// # Returns
-    /// * Source signal with shape [batch, mel_len * upsample_factor]
+    /// * Source signal with shape [batch, source_len] (upsampled)
     pub fn generate_source(&mut self, f0: &Array2<f32>) -> Result<Array2<f32>> {
         // Reshape F0 for ONNX: [batch, 1, mel_len]
         let f0_3d = f0
@@ -142,11 +144,20 @@ impl HiftVocoder {
 
         let outputs = self.source_generator.run_f32(vec![("f0", f0_3d)])?;
 
+        // Output is [batch, 1, source_len], squeeze to [batch, source_len]
         let source = &outputs[0];
         let batch = source.shape()[0];
-        let source_len = source.shape()[1];
+        let source_len = source.shape()[2]; // Time dimension is at index 2
 
-        Ok(source.clone().into_shape_with_order((batch, source_len)).unwrap())
+        // Manually reshape from 3D to 2D
+        let mut result = Array2::zeros((batch, source_len));
+        for b in 0..batch {
+            for t in 0..source_len {
+                result[[b, t]] = source[[b, 0, t]];
+            }
+        }
+
+        Ok(result)
     }
 }
 

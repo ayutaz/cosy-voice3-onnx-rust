@@ -99,9 +99,9 @@ pub mod model_files {
     pub const HIFT_SOURCE_GENERATOR: &str = "hift_source_generator_fp32.onnx";
     pub const HIFT_DECODER: &str = "hift_decoder_fp32.onnx";
 
-    // Auxiliary models (in parent directory)
-    pub const CAMPPLUS: &str = "../campplus.onnx";
-    pub const SPEECH_TOKENIZER: &str = "../speech_tokenizer_v3.onnx";
+    // Auxiliary models (in parent directory - loaded relative to onnx folder's parent)
+    pub const CAMPPLUS: &str = "campplus.onnx";
+    pub const SPEECH_TOKENIZER: &str = "speech_tokenizer_v3.onnx";
 
     // Tokenizer files
     pub const QWEN2_VOCAB: &str = "qwen2_vocab.json";

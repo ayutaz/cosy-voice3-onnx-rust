@@ -57,20 +57,27 @@ impl SpeechTokenizer {
 
         // Prepare input: [batch, n_mels, frames]
         let mel_3d = mel.insert_axis(Axis(0)).into_dyn();
-        let feat_len = ArrayD::from_elem(ndarray::IxDyn(&[1]), frames);
+        let feats_length = ArrayD::from_elem(ndarray::IxDyn(&[1]), frames);
 
-        // Run inference
-        let outputs = self.session.run_to_i64(
-            vec![("logmel", mel_3d)],
-            vec![("feat_len", feat_len)],
+        // Run inference (feats_length expects int32, output is int32)
+        let outputs = self.session.run_mixed_i32_to_i32(
+            vec![("feats", mel_3d)],
+            vec![("feats_length", feats_length)],
         )?;
 
-        // Extract tokens
+        // Extract tokens (convert i32 to i64)
         let tokens = &outputs[0];
         let batch = tokens.shape()[0];
         let seq_len = tokens.shape()[1];
 
-        Ok(tokens.clone().into_shape_with_order((batch, seq_len)).unwrap())
+        // Convert i32 values to i64
+        let tokens_i64: Array2<i64> = tokens
+            .clone()
+            .into_shape_with_order((batch, seq_len))
+            .unwrap()
+            .mapv(|x| x as i64);
+
+        Ok(tokens_i64)
     }
 
     /// Get the number of mel frames for a given audio length

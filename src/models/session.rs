@@ -170,6 +170,43 @@ impl OnnxSession {
         Ok(results)
     }
 
+    /// Run inference with mixed f32 and i32 inputs, returning i32 output
+    pub fn run_mixed_i32_to_i32(
+        &mut self,
+        f32_inputs: Vec<(&str, ArrayD<f32>)>,
+        i32_inputs: Vec<(&str, ArrayD<i32>)>,
+    ) -> Result<Vec<ArrayD<i32>>> {
+        let mut inputs: Vec<(String, DynValue)> = Vec::new();
+
+        for (name, arr) in f32_inputs.into_iter() {
+            let (shape, data) = Self::array_to_tuple(arr);
+            let value = Value::from_array((shape, data))?.into_dyn();
+            inputs.push((name.to_string(), value));
+        }
+
+        for (name, arr) in i32_inputs.into_iter() {
+            let (shape, data) = Self::array_to_tuple(arr);
+            let value = Value::from_array((shape, data))?.into_dyn();
+            inputs.push((name.to_string(), value));
+        }
+
+        let input_refs: Vec<(&str, &DynValue)> = inputs
+            .iter()
+            .map(|(name, val)| (name.as_str(), val))
+            .collect();
+
+        let outputs = self.session.run(input_refs)?;
+
+        let mut results = Vec::new();
+        for (_, value) in outputs.iter() {
+            let (shape, data) = value.try_extract_tensor::<i32>()?;
+            let shape_vec: Vec<usize> = shape.iter().map(|&x| x as usize).collect();
+            results.push(ArrayD::from_shape_vec(IxDyn(&shape_vec), data.to_vec()).unwrap());
+        }
+
+        Ok(results)
+    }
+
     /// Run inference returning i64 outputs
     pub fn run_to_i64(
         &mut self,
