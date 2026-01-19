@@ -1,0 +1,170 @@
+//! HiFT Vocoder - Mel spectrogram to waveform
+
+use crate::audio::StftProcessor;
+use crate::config::*;
+use crate::error::Result;
+use crate::models::OnnxSession;
+use ndarray::{Array2, Array3, ArrayD, Axis};
+use std::path::Path;
+
+/// HiFT Vocoder for mel-to-waveform conversion
+pub struct HiftVocoder {
+    f0_predictor: OnnxSession,
+    source_generator: OnnxSession,
+    decoder: OnnxSession,
+    stft_processor: StftProcessor,
+}
+
+impl HiftVocoder {
+    /// Load HiFT vocoder from ONNX files
+    ///
+    /// # Arguments
+    /// * `model_dir` - Directory containing ONNX files
+    /// * `use_gpu` - Whether to use GPU acceleration
+    pub fn load(model_dir: &Path, use_gpu: bool) -> Result<Self> {
+        let f0_predictor = OnnxSession::load(
+            &model_dir.join(model_files::HIFT_F0_PREDICTOR),
+            use_gpu,
+        )?;
+
+        let source_generator = OnnxSession::load(
+            &model_dir.join(model_files::HIFT_SOURCE_GENERATOR),
+            use_gpu,
+        )?;
+
+        let decoder = OnnxSession::load(
+            &model_dir.join(model_files::HIFT_DECODER),
+            use_gpu,
+        )?;
+
+        let stft_processor = StftProcessor::new(HIFT_N_FFT, HIFT_HOP_LEN);
+
+        Ok(Self {
+            f0_predictor,
+            source_generator,
+            decoder,
+            stft_processor,
+        })
+    }
+
+    /// Synthesize audio from mel spectrogram
+    ///
+    /// # Arguments
+    /// * `mel` - Mel spectrogram with shape [batch, 80, mel_len]
+    ///
+    /// # Returns
+    /// * Audio waveform samples
+    pub fn synthesize(&self, mel: &Array3<f32>) -> Result<Vec<f32>> {
+        let mel_len = mel.shape()[2];
+
+        // 1. Predict F0
+        let f0 = self.predict_f0(mel)?;
+
+        // 2. Generate source signal from F0
+        let source = self.generate_source(&f0)?;
+
+        // 3. Apply STFT to source
+        let source_vec: Vec<f32> = source.iter().cloned().collect();
+        let source_stft = self.stft_processor.stft_for_onnx(&source_vec);
+
+        // Reshape for ONNX: [batch, 2*(n_fft/2+1), stft_frames]
+        let stft_frames = source_stft.shape()[1];
+        let source_stft_3d = source_stft
+            .into_shape_with_order((1, 2 * (HIFT_N_FFT / 2 + 1), stft_frames))
+            .unwrap()
+            .into_dyn();
+
+        // 4. Run HiFT decoder
+        let mel_dyn = mel.clone().into_dyn();
+        let outputs = self.decoder.run_f32(vec![
+            ("mel", mel_dyn),
+            ("source_stft", source_stft_3d),
+        ])?;
+
+        // Extract magnitude and phase
+        let output = &outputs[0];
+        let freq_bins = HIFT_N_FFT / 2 + 1;
+        let out_frames = output.shape()[2];
+
+        // Split into magnitude and phase
+        let mut magnitude = Array2::zeros((freq_bins, out_frames));
+        let mut phase = Array2::zeros((freq_bins, out_frames));
+
+        for i in 0..freq_bins {
+            for j in 0..out_frames {
+                // Magnitude: exp(output[:, :9, :])
+                magnitude[[i, j]] = output[[0, i, j]].exp();
+                // Phase: sin(output[:, 9:, :])
+                phase[[i, j]] = output[[0, freq_bins + i, j]].sin();
+            }
+        }
+
+        // 5. ISTFT to reconstruct waveform
+        let audio = self.stft_processor.istft_from_mag_phase(&magnitude, &phase);
+
+        // Clamp output
+        let audio: Vec<f32> = audio.iter().map(|&x| x.clamp(-0.99, 0.99)).collect();
+
+        Ok(audio)
+    }
+
+    /// Predict F0 from mel spectrogram
+    ///
+    /// # Arguments
+    /// * `mel` - Mel spectrogram with shape [batch, 80, mel_len]
+    ///
+    /// # Returns
+    /// * F0 contour with shape [batch, mel_len]
+    pub fn predict_f0(&self, mel: &Array3<f32>) -> Result<Array2<f32>> {
+        let mel_dyn = mel.clone().into_dyn();
+        let outputs = self.f0_predictor.run_f32(vec![("mel", mel_dyn)])?;
+
+        let f0 = &outputs[0];
+        let batch = f0.shape()[0];
+        let mel_len = f0.shape()[1];
+
+        Ok(f0.clone().into_shape_with_order((batch, mel_len)).unwrap())
+    }
+
+    /// Generate source signal from F0
+    ///
+    /// # Arguments
+    /// * `f0` - F0 contour with shape [batch, mel_len]
+    ///
+    /// # Returns
+    /// * Source signal with shape [batch, mel_len * upsample_factor]
+    pub fn generate_source(&self, f0: &Array2<f32>) -> Result<Array2<f32>> {
+        // Reshape F0 for ONNX: [batch, 1, mel_len]
+        let f0_3d = f0
+            .clone()
+            .insert_axis(Axis(1))
+            .into_dyn();
+
+        let outputs = self.source_generator.run_f32(vec![("f0", f0_3d)])?;
+
+        let source = &outputs[0];
+        let batch = source.shape()[0];
+        let source_len = source.shape()[1];
+
+        Ok(source.clone().into_shape_with_order((batch, source_len)).unwrap())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Integration tests would require actual model files
+    // #[test]
+    // #[ignore]
+    // fn test_hift_f0_predictor_shape() {
+    //     let vocoder = HiftVocoder::load(
+    //         Path::new("../CosyVoice/pretrained_models/Fun-CosyVoice3-0.5B/onnx"),
+    //         false
+    //     ).unwrap();
+    //
+    //     let mel = Array3::<f32>::zeros((1, 80, 100));
+    //     let f0 = vocoder.predict_f0(&mel).unwrap();
+    //     assert_eq!(f0.shape(), &[1, 100]);
+    // }
+}
