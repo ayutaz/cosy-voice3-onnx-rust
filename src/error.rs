@@ -1,47 +1,47 @@
-//! Error types for CosyVoice
+//! CosyVoiceのエラー型
 
 use thiserror::Error;
 
-/// Result type alias for CosyVoice operations
+/// CosyVoice操作用のResult型エイリアス
 pub type Result<T> = std::result::Result<T, CosyVoiceError>;
 
-/// Error types for CosyVoice operations
+/// CosyVoice操作のエラー型
 #[derive(Error, Debug)]
 pub enum CosyVoiceError {
-    /// ONNX Runtime error
-    #[error("ONNX Runtime error: {0}")]
+    /// ONNX Runtimeエラー
+    #[error("ONNX Runtimeエラー: {0}")]
     OrtError(#[from] ort::Error),
 
-    /// Audio I/O error
-    #[error("Audio I/O error: {0}")]
+    /// 音声I/Oエラー
+    #[error("音声I/Oエラー: {0}")]
     AudioError(String),
 
-    /// Tokenizer error
-    #[error("Tokenizer error: {0}")]
+    /// トークナイザーエラー
+    #[error("トークナイザーエラー: {0}")]
     TokenizerError(String),
 
-    /// Model file not found
-    #[error("Model file not found: {0}")]
+    /// モデルファイルが見つからない
+    #[error("モデルファイルが見つかりません: {0}")]
     ModelNotFound(String),
 
-    /// Shape mismatch error
-    #[error("Shape mismatch: expected {expected}, got {actual}")]
+    /// 形状不一致エラー
+    #[error("形状不一致: 期待値 {expected}, 実際 {actual}")]
     ShapeMismatch { expected: String, actual: String },
 
-    /// Invalid input error
-    #[error("Invalid input: {0}")]
+    /// 無効な入力エラー
+    #[error("無効な入力: {0}")]
     InvalidInput(String),
 
-    /// IO error
-    #[error("IO error: {0}")]
+    /// IOエラー
+    #[error("IOエラー: {0}")]
     IoError(#[from] std::io::Error),
 
-    /// JSON parsing error
-    #[error("JSON error: {0}")]
+    /// JSON解析エラー
+    #[error("JSONエラー: {0}")]
     JsonError(#[from] serde_json::Error),
 
-    /// Inference error
-    #[error("Inference error: {0}")]
+    /// 推論エラー
+    #[error("推論エラー: {0}")]
     InferenceError(String),
 }
 

@@ -1,7 +1,7 @@
-//! CosyVoice3 ONNX Inference in Pure Rust
+//! CosyVoice3 ONNX推論 - Pure Rust実装
 //!
-//! This library provides text-to-speech inference using CosyVoice3 ONNX models.
-//! It supports zero-shot voice cloning with a reference audio prompt.
+//! CosyVoice3のONNXモデルを使用したテキスト音声合成ライブラリです。
+//! 参照音声を使ったゼロショット音声クローンをサポートしています。
 
 pub mod audio;
 pub mod config;

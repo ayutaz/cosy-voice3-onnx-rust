@@ -1,4 +1,4 @@
-//! End-to-end inference pipeline
+//! エンドツーエンド推論パイプライン
 
 use crate::audio::{io::resample, MelExtractor};
 use crate::config::*;
@@ -9,7 +9,7 @@ use ndarray::{Array2, Array3, Axis};
 use std::path::Path;
 use tracing::{debug, info};
 
-/// CosyVoice3 inference engine
+/// CosyVoice3推論エンジン
 pub struct CosyVoiceEngine {
     tokenizer: Qwen2Tokenizer,
     campplus: CampplusEncoder,
@@ -21,11 +21,11 @@ pub struct CosyVoiceEngine {
 }
 
 impl CosyVoiceEngine {
-    /// Load all models from directory
+    /// ディレクトリから全モデルを読み込む
     ///
-    /// # Arguments
-    /// * `model_dir` - Path to the ONNX model directory
-    /// * `use_gpu` - Whether to use GPU acceleration
+    /// # 引数
+    /// * `model_dir` - ONNXモデルディレクトリのパス
+    /// * `use_gpu` - GPU推論を使用するかどうか
     pub fn load(model_dir: &Path, use_gpu: bool) -> Result<Self> {
         info!("Loading CosyVoice3 models from {:?}", model_dir);
 
@@ -75,16 +75,16 @@ impl CosyVoiceEngine {
         })
     }
 
-    /// Zero-shot voice cloning inference
+    /// ゼロショット音声クローン推論
     ///
-    /// # Arguments
-    /// * `text` - Text to synthesize
-    /// * `prompt_text` - Transcription of the prompt audio
-    /// * `prompt_audio` - Reference audio samples
-    /// * `config` - Inference configuration
+    /// # 引数
+    /// * `text` - 合成するテキスト
+    /// * `prompt_text` - プロンプト音声の書き起こし
+    /// * `prompt_audio` - 参照音声サンプル
+    /// * `config` - 推論設定
     ///
-    /// # Returns
-    /// * Synthesized audio samples at 24kHz
+    /// # 戻り値
+    /// * 24kHzの合成音声サンプル
     pub fn inference_zero_shot(
         &mut self,
         text: &str,
@@ -164,7 +164,7 @@ impl CosyVoiceEngine {
         Ok(audio)
     }
 
-    /// Get the tokenizer for external use
+    /// 外部使用のためのトークナイザーを取得
     pub fn tokenizer(&self) -> &Qwen2Tokenizer {
         &self.tokenizer
     }

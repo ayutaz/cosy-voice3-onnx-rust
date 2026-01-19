@@ -1,4 +1,4 @@
-//! CosyVoice3 CLI - Text-to-Speech with ONNX models
+//! CosyVoice3 CLI - ONNXモデルによるテキスト音声合成
 
 use anyhow::Result;
 use clap::Parser;
