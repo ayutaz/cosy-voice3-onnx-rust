@@ -41,7 +41,7 @@ impl SpeechTokenizer {
     ///
     /// # Returns
     /// * Speech tokens with shape [1, token_seq_len]
-    pub fn tokenize(&self, audio: &[f32], sample_rate: u32) -> Result<Array2<i64>> {
+    pub fn tokenize(&mut self, audio: &[f32], sample_rate: u32) -> Result<Array2<i64>> {
         // Resample to 16kHz if needed
         let audio_16k = if sample_rate != SAMPLE_RATE_16K {
             resample(audio, sample_rate, SAMPLE_RATE_16K)
@@ -52,9 +52,11 @@ impl SpeechTokenizer {
         // Extract Whisper-style mel features
         let mel = self.mel_extractor.extract_whisper_style(&audio_16k);
 
+        // Get frames before consuming mel
+        let frames = mel.shape()[1] as i32;
+
         // Prepare input: [batch, n_mels, frames]
         let mel_3d = mel.insert_axis(Axis(0)).into_dyn();
-        let frames = mel.shape()[1] as i32;
         let feat_len = ArrayD::from_elem(ndarray::IxDyn(&[1]), frames);
 
         // Run inference

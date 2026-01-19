@@ -60,7 +60,7 @@ impl FlowInference {
     /// # Returns
     /// * Mel spectrogram with shape [batch, 80, mel_len]
     pub fn generate_mel(
-        &self,
+        &mut self,
         speech_tokens: &Array2<i64>,
         speaker_embedding: &Array2<f32>,
         prompt_mel: Option<&Array3<f32>>,
@@ -114,7 +114,7 @@ impl FlowInference {
     }
 
     /// Embed speech tokens
-    fn embed_tokens(&self, tokens: &Array2<i64>) -> Result<Array3<f32>> {
+    fn embed_tokens(&mut self, tokens: &Array2<i64>) -> Result<Array3<f32>> {
         let tokens_dyn = tokens.clone().into_dyn();
         let outputs = self.token_embedding.run_i64_to_f32(vec![("token", tokens_dyn)])?;
 
@@ -127,7 +127,7 @@ impl FlowInference {
     }
 
     /// Project speaker embedding
-    fn project_speaker(&self, embedding: &Array2<f32>) -> Result<Array2<f32>> {
+    fn project_speaker(&mut self, embedding: &Array2<f32>) -> Result<Array2<f32>> {
         let embedding_dyn = embedding.clone().into_dyn();
         let outputs = self.speaker_projection.run_f32(vec![("embedding", embedding_dyn)])?;
 
@@ -139,7 +139,7 @@ impl FlowInference {
     }
 
     /// Apply pre-lookahead convolution with repeat interleave
-    fn pre_lookahead(&self, token_embed: &Array3<f32>) -> Result<Array3<f32>> {
+    fn pre_lookahead(&mut self, token_embed: &Array3<f32>) -> Result<Array3<f32>> {
         let token_embed_dyn = token_embed.clone().into_dyn();
         let outputs = self.pre_lookahead.run_f32(vec![("token_embedded", token_embed_dyn)])?;
 
@@ -153,7 +153,7 @@ impl FlowInference {
 
     /// Euler solver for flow matching
     fn euler_solve(
-        &self,
+        &mut self,
         mu: &Array3<f32>,
         spk_proj: &Array2<f32>,
         cond: &Array3<f32>,

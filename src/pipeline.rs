@@ -86,7 +86,7 @@ impl CosyVoiceEngine {
     /// # Returns
     /// * Synthesized audio samples at 24kHz
     pub fn inference_zero_shot(
-        &self,
+        &mut self,
         text: &str,
         prompt_text: &str,
         prompt_audio: &[f32],

@@ -54,7 +54,7 @@ impl HiftVocoder {
     ///
     /// # Returns
     /// * Audio waveform samples
-    pub fn synthesize(&self, mel: &Array3<f32>) -> Result<Vec<f32>> {
+    pub fn synthesize(&mut self, mel: &Array3<f32>) -> Result<Vec<f32>> {
         let mel_len = mel.shape()[2];
 
         // 1. Predict F0
@@ -115,7 +115,7 @@ impl HiftVocoder {
     ///
     /// # Returns
     /// * F0 contour with shape [batch, mel_len]
-    pub fn predict_f0(&self, mel: &Array3<f32>) -> Result<Array2<f32>> {
+    pub fn predict_f0(&mut self, mel: &Array3<f32>) -> Result<Array2<f32>> {
         let mel_dyn = mel.clone().into_dyn();
         let outputs = self.f0_predictor.run_f32(vec![("mel", mel_dyn)])?;
 
@@ -133,7 +133,7 @@ impl HiftVocoder {
     ///
     /// # Returns
     /// * Source signal with shape [batch, mel_len * upsample_factor]
-    pub fn generate_source(&self, f0: &Array2<f32>) -> Result<Array2<f32>> {
+    pub fn generate_source(&mut self, f0: &Array2<f32>) -> Result<Array2<f32>> {
         // Reshape F0 for ONNX: [batch, 1, mel_len]
         let f0_3d = f0
             .clone()

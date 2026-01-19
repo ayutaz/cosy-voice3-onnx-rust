@@ -1,10 +1,10 @@
 //! ONNX Runtime session management
 
 use crate::error::{CosyVoiceError, Result};
-use ndarray::{ArrayD, ArrayViewD, IxDyn};
-use ort::{
-    inputs, GraphOptimizationLevel, Session, SessionBuilder, Value,
-};
+use ndarray::{ArrayD, IxDyn};
+use ort::session::builder::GraphOptimizationLevel;
+use ort::session::Session;
+use ort::value::{DynValue, Value};
 use std::path::Path;
 
 /// ONNX session wrapper for model inference
@@ -27,30 +27,26 @@ impl OnnxSession {
             ));
         }
 
-        let mut builder = Session::builder()?
+        let builder = Session::builder()?
             .with_optimization_level(GraphOptimizationLevel::Level3)?
             .with_intra_threads(4)?;
 
-        // Note: GPU support requires additional configuration
-        // For now, we use CPU execution
         if use_gpu {
-            // GPU providers would be configured here
-            // builder = builder.with_execution_providers([...])?;
             tracing::warn!("GPU support not yet implemented, using CPU");
         }
 
         let session = builder.commit_from_file(path)?;
 
         let input_names: Vec<String> = session
-            .inputs
+            .inputs()
             .iter()
-            .map(|i| i.name.clone())
+            .map(|i| i.name().to_string())
             .collect();
 
         let output_names: Vec<String> = session
-            .outputs
+            .outputs()
             .iter()
-            .map(|o| o.name.clone())
+            .map(|o| o.name().to_string())
             .collect();
 
         Ok(Self {
@@ -70,119 +66,142 @@ impl OnnxSession {
         &self.output_names
     }
 
+    /// Convert ArrayD to (shape, data) tuple for ort
+    fn array_to_tuple<T: Clone>(arr: ArrayD<T>) -> (Vec<i64>, Vec<T>) {
+        let shape: Vec<i64> = arr.shape().iter().map(|&x| x as i64).collect();
+        let data: Vec<T> = arr.into_raw_vec_and_offset().0;
+        (shape, data)
+    }
+
     /// Run inference with f32 inputs
-    ///
-    /// # Arguments
-    /// * `inputs` - Vector of (name, tensor) pairs
-    ///
-    /// # Returns
-    /// * Vector of output tensors as ArrayD<f32>
     pub fn run_f32(
-        &self,
+        &mut self,
         input_data: Vec<(&str, ArrayD<f32>)>,
     ) -> Result<Vec<ArrayD<f32>>> {
-        let input_values: Vec<(String, Value)> = input_data
-            .into_iter()
-            .map(|(name, arr)| {
-                let value = Value::from_array(arr).unwrap();
-                (name.to_string(), value)
-            })
+        let mut inputs: Vec<(String, DynValue)> = Vec::new();
+
+        for (name, arr) in input_data.into_iter() {
+            let (shape, data) = Self::array_to_tuple(arr);
+            let value = Value::from_array((shape, data))?.into_dyn();
+            inputs.push((name.to_string(), value));
+        }
+
+        let input_refs: Vec<(&str, &DynValue)> = inputs
+            .iter()
+            .map(|(name, val)| (name.as_str(), val))
             .collect();
 
-        let outputs = self.session.run(ort::inputs![input_values]?)?;
+        let outputs = self.session.run(input_refs)?;
 
         let mut results = Vec::new();
-        for output in outputs.iter() {
-            let tensor = output.try_extract_tensor::<f32>()?;
-            results.push(tensor.to_owned().into_dyn());
+        for (_, value) in outputs.iter() {
+            let (shape, data) = value.try_extract_tensor::<f32>()?;
+            let shape_vec: Vec<usize> = shape.iter().map(|&x| x as usize).collect();
+            results.push(ArrayD::from_shape_vec(IxDyn(&shape_vec), data.to_vec()).unwrap());
         }
 
         Ok(results)
     }
 
-    /// Run inference with i64 inputs
-    ///
-    /// # Arguments
-    /// * `inputs` - Vector of (name, tensor) pairs
-    ///
-    /// # Returns
-    /// * Vector of output tensors as ArrayD<f32>
+    /// Run inference with i64 inputs returning f32
     pub fn run_i64_to_f32(
-        &self,
+        &mut self,
         input_data: Vec<(&str, ArrayD<i64>)>,
     ) -> Result<Vec<ArrayD<f32>>> {
-        let input_values: Vec<(String, Value)> = input_data
-            .into_iter()
-            .map(|(name, arr)| {
-                let value = Value::from_array(arr).unwrap();
-                (name.to_string(), value)
-            })
+        let mut inputs: Vec<(String, DynValue)> = Vec::new();
+
+        for (name, arr) in input_data.into_iter() {
+            let (shape, data) = Self::array_to_tuple(arr);
+            let value = Value::from_array((shape, data))?.into_dyn();
+            inputs.push((name.to_string(), value));
+        }
+
+        let input_refs: Vec<(&str, &DynValue)> = inputs
+            .iter()
+            .map(|(name, val)| (name.as_str(), val))
             .collect();
 
-        let outputs = self.session.run(ort::inputs![input_values]?)?;
+        let outputs = self.session.run(input_refs)?;
 
         let mut results = Vec::new();
-        for output in outputs.iter() {
-            let tensor = output.try_extract_tensor::<f32>()?;
-            results.push(tensor.to_owned().into_dyn());
+        for (_, value) in outputs.iter() {
+            let (shape, data) = value.try_extract_tensor::<f32>()?;
+            let shape_vec: Vec<usize> = shape.iter().map(|&x| x as usize).collect();
+            results.push(ArrayD::from_shape_vec(IxDyn(&shape_vec), data.to_vec()).unwrap());
         }
 
         Ok(results)
     }
 
-    /// Run inference with mixed inputs (f32 and i64)
+    /// Run inference with mixed inputs
     pub fn run_mixed(
-        &self,
+        &mut self,
         f32_inputs: Vec<(&str, ArrayD<f32>)>,
         i64_inputs: Vec<(&str, ArrayD<i64>)>,
     ) -> Result<Vec<ArrayD<f32>>> {
-        let mut input_values: Vec<(String, Value)> = Vec::new();
+        let mut inputs: Vec<(String, DynValue)> = Vec::new();
 
-        for (name, arr) in f32_inputs {
-            let value = Value::from_array(arr)?;
-            input_values.push((name.to_string(), value));
+        for (name, arr) in f32_inputs.into_iter() {
+            let (shape, data) = Self::array_to_tuple(arr);
+            let value = Value::from_array((shape, data))?.into_dyn();
+            inputs.push((name.to_string(), value));
         }
 
-        for (name, arr) in i64_inputs {
-            let value = Value::from_array(arr)?;
-            input_values.push((name.to_string(), value));
+        for (name, arr) in i64_inputs.into_iter() {
+            let (shape, data) = Self::array_to_tuple(arr);
+            let value = Value::from_array((shape, data))?.into_dyn();
+            inputs.push((name.to_string(), value));
         }
 
-        let outputs = self.session.run(ort::inputs![input_values]?)?;
+        let input_refs: Vec<(&str, &DynValue)> = inputs
+            .iter()
+            .map(|(name, val)| (name.as_str(), val))
+            .collect();
+
+        let outputs = self.session.run(input_refs)?;
 
         let mut results = Vec::new();
-        for output in outputs.iter() {
-            let tensor = output.try_extract_tensor::<f32>()?;
-            results.push(tensor.to_owned().into_dyn());
+        for (_, value) in outputs.iter() {
+            let (shape, data) = value.try_extract_tensor::<f32>()?;
+            let shape_vec: Vec<usize> = shape.iter().map(|&x| x as usize).collect();
+            results.push(ArrayD::from_shape_vec(IxDyn(&shape_vec), data.to_vec()).unwrap());
         }
 
         Ok(results)
     }
 
-    /// Run inference and return i64 outputs
+    /// Run inference returning i64 outputs
     pub fn run_to_i64(
-        &self,
+        &mut self,
         f32_inputs: Vec<(&str, ArrayD<f32>)>,
         i32_inputs: Vec<(&str, ArrayD<i32>)>,
     ) -> Result<Vec<ArrayD<i64>>> {
-        let mut input_values: Vec<(String, Value)> = Vec::new();
+        let mut inputs: Vec<(String, DynValue)> = Vec::new();
 
-        for (name, arr) in f32_inputs {
-            let value = Value::from_array(arr)?;
-            input_values.push((name.to_string(), value));
+        for (name, arr) in f32_inputs.into_iter() {
+            let (shape, data) = Self::array_to_tuple(arr);
+            let value = Value::from_array((shape, data))?.into_dyn();
+            inputs.push((name.to_string(), value));
         }
 
-        for (name, arr) in i32_inputs {
-            let value = Value::from_array(arr)?;
-            input_values.push((name.to_string(), value));
+        for (name, arr) in i32_inputs.into_iter() {
+            let (shape, data) = Self::array_to_tuple(arr);
+            let value = Value::from_array((shape, data))?.into_dyn();
+            inputs.push((name.to_string(), value));
         }
 
-        let outputs = self.session.run(ort::inputs![input_values]?)?;
+        let input_refs: Vec<(&str, &DynValue)> = inputs
+            .iter()
+            .map(|(name, val)| (name.as_str(), val))
+            .collect();
+
+        let outputs = self.session.run(input_refs)?;
 
         let mut results = Vec::new();
-        for output in outputs.iter() {
-            let tensor = output.try_extract_tensor::<i64>()?;
-            results.push(tensor.to_owned().into_dyn());
+        for (_, value) in outputs.iter() {
+            let (shape, data) = value.try_extract_tensor::<i64>()?;
+            let shape_vec: Vec<usize> = shape.iter().map(|&x| x as usize).collect();
+            results.push(ArrayD::from_shape_vec(IxDyn(&shape_vec), data.to_vec()).unwrap());
         }
 
         Ok(results)
@@ -191,17 +210,5 @@ impl OnnxSession {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     // Integration tests would go here, requiring actual model files
-    // Example:
-    // #[test]
-    // #[ignore]
-    // fn test_load_text_embedding() {
-    //     let session = OnnxSession::load(
-    //         Path::new("../CosyVoice/pretrained_models/Fun-CosyVoice3-0.5B/onnx/text_embedding_fp32.onnx"),
-    //         false
-    //     ).unwrap();
-    //     assert!(session.input_names().contains(&"input_ids".to_string()));
-    // }
 }

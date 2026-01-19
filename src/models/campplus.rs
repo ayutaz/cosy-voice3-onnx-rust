@@ -41,7 +41,7 @@ impl CampplusEncoder {
     ///
     /// # Returns
     /// * Speaker embedding with shape [1, 192]
-    pub fn extract_embedding(&self, audio: &[f32], sample_rate: u32) -> Result<Array2<f32>> {
+    pub fn extract_embedding(&mut self, audio: &[f32], sample_rate: u32) -> Result<Array2<f32>> {
         // Resample to 16kHz if needed
         let audio_16k = if sample_rate != SAMPLE_RATE_16K {
             resample(audio, sample_rate, SAMPLE_RATE_16K)
@@ -85,7 +85,7 @@ impl CampplusEncoder {
     /// # Returns
     /// * L2-normalized speaker embedding with shape [1, 192]
     pub fn extract_normalized_embedding(
-        &self,
+        &mut self,
         audio: &[f32],
         sample_rate: u32,
     ) -> Result<Array2<f32>> {

@@ -68,7 +68,7 @@ impl LlmInference {
     /// # Returns
     /// * Generated speech tokens with shape [1, generated_len]
     pub fn generate(
-        &self,
+        &mut self,
         text_tokens: &[i64],
         prompt_text_tokens: &[i64],
         prompt_speech_tokens: &Array2<i64>,
@@ -104,7 +104,7 @@ impl LlmInference {
     }
 
     /// Embed text tokens
-    fn embed_text(&self, tokens: &[i64]) -> Result<Array3<f32>> {
+    fn embed_text(&mut self, tokens: &[i64]) -> Result<Array3<f32>> {
         let tokens_arr = Array2::from_shape_vec(
             (1, tokens.len()),
             tokens.to_vec(),
@@ -123,7 +123,7 @@ impl LlmInference {
     }
 
     /// Embed speech tokens
-    fn embed_speech(&self, tokens: &Array2<i64>) -> Result<Array3<f32>> {
+    fn embed_speech(&mut self, tokens: &Array2<i64>) -> Result<Array3<f32>> {
         let outputs = self.speech_embedding.run_i64_to_f32(
             vec![("token", tokens.clone().into_dyn())],
         )?;
@@ -138,7 +138,7 @@ impl LlmInference {
 
     /// Build the initial LM input sequence
     fn build_lm_input(
-        &self,
+        &mut self,
         text_embed: &Array3<f32>,
         prompt_text_embed: &Array3<f32>,
         prompt_speech_embed: &Array3<f32>,
@@ -210,7 +210,7 @@ impl LlmInference {
     }
 
     /// Initial forward pass to generate KV cache
-    fn initial_forward(&self, lm_input: &Array3<f32>) -> Result<(Array3<f32>, ArrayD<f32>)> {
+    fn initial_forward(&mut self, lm_input: &Array3<f32>) -> Result<(Array3<f32>, ArrayD<f32>)> {
         let seq_len = lm_input.shape()[1];
         let attention_mask = Array2::ones((1, seq_len));
 
@@ -234,7 +234,7 @@ impl LlmInference {
 
     /// Decode step with KV cache update
     fn decode_step(
-        &self,
+        &mut self,
         next_embed: &Array3<f32>,
         kv_cache: &ArrayD<f32>,
         total_seq_len: usize,
@@ -261,7 +261,7 @@ impl LlmInference {
     }
 
     /// Get logits from hidden states
-    fn get_logits(&self, hidden_state: &Array3<f32>) -> Result<Array2<f32>> {
+    fn get_logits(&mut self, hidden_state: &Array3<f32>) -> Result<Array2<f32>> {
         // Take last hidden state
         let last_hidden = hidden_state.slice(ndarray::s![.., -1.., ..]).to_owned();
 
@@ -278,7 +278,7 @@ impl LlmInference {
 
     /// Autoregressive generation loop
     fn autoregressive_generate(
-        &self,
+        &mut self,
         initial_hidden: &Array3<f32>,
         mut kv_cache: ArrayD<f32>,
         initial_seq_len: usize,

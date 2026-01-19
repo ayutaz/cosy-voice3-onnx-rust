@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 # ONNX Runtime
-ort = { version = "2.0", features = ["half"] }
+ort = { version = "2.0.0-rc.11", features = ["ndarray"] }
 
 # Tokenizer
 tokenizers = "0.20"
@@ -51,6 +51,9 @@ rayon = "1.10"
 
 # Random number generation
 rand = "0.8"
+
+# Complex numbers
+num-complex = "0.4"
 
 # Half-precision floats
 half = "2.4"

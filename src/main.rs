@@ -54,7 +54,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     info!("Loading model from {:?}", cli.model_dir);
-    let engine = CosyVoiceEngine::load(&cli.model_dir, cli.gpu)?;
+    let mut engine = CosyVoiceEngine::load(&cli.model_dir, cli.gpu)?;
 
     info!("Loading prompt audio from {:?}", cli.prompt_wav);
     let (prompt_audio, _sample_rate) = cosyvoice_rs::audio::io::load_wav(&cli.prompt_wav)?;

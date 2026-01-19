@@ -1,6 +1,7 @@
 //! STFT/ISTFT implementation for HiFT vocoder
 
 use ndarray::{Array1, Array2};
+use num_complex::Complex;
 use realfft::RealFftPlanner;
 use std::f32::consts::PI;
 
@@ -97,7 +98,7 @@ impl StftProcessor {
             for bin in 0..input_buffer.len() {
                 let mag = magnitude[[bin, frame_idx]];
                 let ph = phase[[bin, frame_idx]];
-                input_buffer[bin] = num_complex::Complex::new(mag * ph.cos(), mag * ph.sin());
+                input_buffer[bin] = Complex::new(mag * ph.cos(), mag * ph.sin());
             }
 
             // IFFT

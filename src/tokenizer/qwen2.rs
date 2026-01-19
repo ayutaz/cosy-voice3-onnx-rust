@@ -80,20 +80,13 @@ impl Qwen2Tokenizer {
         // Create BPE model from vocab
         // Note: This is a simplified approach - full Qwen2 tokenizer
         // requires proper merge rules
-        let mut builder = BPE::builder();
-
-        // Convert vocab to the expected format
-        let vocab_vec: Vec<(String, u32)> = vocab
-            .iter()
-            .map(|(k, v)| (k.clone(), *v))
-            .collect();
 
         // For a proper implementation, we'd need the merges file
         // For now, create an empty merges list
         let merges: Vec<(String, String)> = Vec::new();
 
-        let bpe = builder
-            .vocab_and_merges(vocab_vec, merges)
+        let bpe = BPE::builder()
+            .vocab_and_merges(vocab.clone(), merges)
             .unk_token("<|endoftext|>".to_string())
             .build()
             .map_err(|e| CosyVoiceError::TokenizerError(format!("Failed to build BPE: {}", e)))?;
