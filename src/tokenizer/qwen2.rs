@@ -41,50 +41,75 @@ impl Qwen2Tokenizer {
         })
     }
 
-    /// Load tokenizer from vocab.json (simple vocab format)
+    /// Load tokenizer from vocab.json and merges.txt (HuggingFace BPE format)
     ///
     /// # Arguments
-    /// * `vocab_path` - Path to qwen2_vocab.json
-    /// * `special_tokens_path` - Optional path to special tokens config
+    /// * `vocab_path` - Path to vocab.json
+    /// * `special_tokens_path` - Optional path to special tokens config (unused, kept for API compat)
     pub fn from_vocab_file(
         vocab_path: &Path,
-        special_tokens_path: Option<&Path>,
+        _special_tokens_path: Option<&Path>,
     ) -> Result<Self> {
+        // Try to find merges.txt in the same directory
+        let vocab_dir = vocab_path.parent().ok_or_else(|| {
+            CosyVoiceError::TokenizerError("Cannot determine vocab directory".to_string())
+        })?;
+        let merges_path = vocab_dir.join("merges.txt");
+
         // Read vocab file
         let vocab_content = std::fs::read_to_string(vocab_path)?;
         let vocab: HashMap<String, u32> = serde_json::from_str(&vocab_content)?;
 
-        // Build tokenizer using tokenizers library
-        // For now, we'll use a simple approach - in production, you'd want
-        // to properly configure the BPE tokenizer with merges
-        let tokenizer = Self::build_tokenizer_from_vocab(&vocab)?;
-
-        // Load special tokens if provided
-        let special_tokens = if let Some(st_path) = special_tokens_path {
-            let st_content = std::fs::read_to_string(st_path)?;
-            serde_json::from_str(&st_content).unwrap_or_default()
+        // Read merges file
+        let merges = if merges_path.exists() {
+            Self::load_merges(&merges_path)?
         } else {
-            HashMap::new()
+            tracing::warn!("merges.txt not found at {:?}, BPE tokenization may not work correctly", merges_path);
+            Vec::new()
         };
+
+        tracing::info!("Loaded vocab with {} entries and {} merges", vocab.len(), merges.len());
+
+        // Build tokenizer with vocab and merges
+        let tokenizer = Self::build_tokenizer_from_vocab_and_merges(&vocab, merges)?;
 
         Ok(Self {
             tokenizer,
-            special_tokens,
+            special_tokens: HashMap::new(),
         })
     }
 
-    fn build_tokenizer_from_vocab(vocab: &HashMap<String, u32>) -> Result<Tokenizer> {
+    /// Load merges from merges.txt file
+    fn load_merges(merges_path: &Path) -> Result<Vec<(String, String)>> {
+        let content = std::fs::read_to_string(merges_path)?;
+        let mut merges = Vec::new();
+
+        for line in content.lines() {
+            // Skip header line (e.g., "#version: 0.2")
+            if line.starts_with('#') || line.is_empty() {
+                continue;
+            }
+
+            // Each line is "token1 token2"
+            let parts: Vec<&str> = line.split(' ').collect();
+            if parts.len() == 2 {
+                merges.push((parts[0].to_string(), parts[1].to_string()));
+            }
+        }
+
+        Ok(merges)
+    }
+
+    fn build_tokenizer_from_vocab_and_merges(
+        vocab: &HashMap<String, u32>,
+        merges: Vec<(String, String)>,
+    ) -> Result<Tokenizer> {
         use tokenizers::models::bpe::BPE;
         use tokenizers::AddedToken;
+        use tokenizers::pre_tokenizers::byte_level::ByteLevel;
+        use tokenizers::decoders::byte_level::ByteLevel as ByteLevelDecoder;
 
-        // Create BPE model from vocab
-        // Note: This is a simplified approach - full Qwen2 tokenizer
-        // requires proper merge rules
-
-        // For a proper implementation, we'd need the merges file
-        // For now, create an empty merges list
-        let merges: Vec<(String, String)> = Vec::new();
-
+        // Create BPE model from vocab and merges
         let bpe = BPE::builder()
             .vocab_and_merges(vocab.clone(), merges)
             .unk_token("<|endoftext|>".to_string())
@@ -92,6 +117,12 @@ impl Qwen2Tokenizer {
             .map_err(|e| CosyVoiceError::TokenizerError(format!("Failed to build BPE: {}", e)))?;
 
         let mut tokenizer = Tokenizer::new(bpe);
+
+        // Add byte-level pre-tokenizer (like GPT-2/Qwen)
+        tokenizer.with_pre_tokenizer(Some(ByteLevel::new(false, true, false)));
+
+        // Add byte-level decoder
+        tokenizer.with_decoder(Some(ByteLevelDecoder::new(false, true, false)));
 
         // Add special tokens
         let special_tokens = vec![

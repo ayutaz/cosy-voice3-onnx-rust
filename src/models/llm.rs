@@ -81,7 +81,7 @@ impl LlmInference {
         // 2. Embed prompt speech tokens
         let prompt_speech_embed = self.embed_speech(prompt_speech_tokens)?;
 
-        // 3. Build initial LM input: [SOS, prompt_text, TASK_ID, prompt_speech, text, TASK_ID]
+        // 3. Build initial LM input: [SOS, prompt_text, tts_text, TASK_ID, prompt_speech]
         let lm_input = self.build_lm_input(
             &text_embed,
             &prompt_text_embed,
@@ -92,12 +92,19 @@ impl LlmInference {
         let seq_len = lm_input.shape()[1];
         let (hidden_states, kv_cache) = self.initial_forward(&lm_input)?;
 
-        // 5. Autoregressive generation
+        // 5. Calculate dynamic min/max length based on TTS text length (Python互換)
+        let tts_text_len = text_tokens.len();
+        let dynamic_min = config.min_len.max(tts_text_len * 2);
+        let dynamic_max = config.max_len.min(tts_text_len * 20);
+
+        // 6. Autoregressive generation
         let generated = self.autoregressive_generate(
             &hidden_states,
             kv_cache,
             seq_len,
-            config,
+            dynamic_min,
+            dynamic_max,
+            config.sampling_k,
         )?;
 
         Ok(generated)
@@ -137,6 +144,7 @@ impl LlmInference {
     }
 
     /// Build the initial LM input sequence
+    /// Python互換: [SOS, prompt_text, tts_text, TASK_ID, prompt_speech]
     fn build_lm_input(
         &mut self,
         text_embed: &Array3<f32>,
@@ -153,13 +161,12 @@ impl LlmInference {
         let sos_embed = self.embed_speech(&sos_token)?;
         let task_id_embed = self.embed_speech(&task_id_token)?;
 
-        // Calculate total sequence length
+        // Python互換シーケンス: [SOS, prompt_text, tts_text, TASK_ID, prompt_speech]
         let total_len = 1  // SOS
             + prompt_text_embed.shape()[1]  // prompt text
-            + 1  // TASK_ID
-            + prompt_speech_embed.shape()[1]  // prompt speech
             + text_embed.shape()[1]  // target text
-            + 1; // TASK_ID
+            + 1  // TASK_ID
+            + prompt_speech_embed.shape()[1]; // prompt speech
 
         // Concatenate embeddings
         let mut lm_input = Array3::zeros((batch, total_len, dim));
@@ -171,10 +178,18 @@ impl LlmInference {
         }
         pos += 1;
 
-        // Prompt text
+        // Prompt text (first part of combined text)
         for j in 0..prompt_text_embed.shape()[1] {
             for i in 0..dim {
                 lm_input[[0, pos, i]] = prompt_text_embed[[0, j, i]];
+            }
+            pos += 1;
+        }
+
+        // Target text (second part of combined text)
+        for j in 0..text_embed.shape()[1] {
+            for i in 0..dim {
+                lm_input[[0, pos, i]] = text_embed[[0, j, i]];
             }
             pos += 1;
         }
@@ -191,19 +206,6 @@ impl LlmInference {
                 lm_input[[0, pos, i]] = prompt_speech_embed[[0, j, i]];
             }
             pos += 1;
-        }
-
-        // Target text
-        for j in 0..text_embed.shape()[1] {
-            for i in 0..dim {
-                lm_input[[0, pos, i]] = text_embed[[0, j, i]];
-            }
-            pos += 1;
-        }
-
-        // TASK_ID
-        for i in 0..dim {
-            lm_input[[0, pos, i]] = task_id_embed[[0, 0, i]];
         }
 
         Ok(lm_input)
@@ -282,21 +284,20 @@ impl LlmInference {
         initial_hidden: &Array3<f32>,
         mut kv_cache: ArrayD<f32>,
         initial_seq_len: usize,
-        config: &InferenceConfig,
+        min_len: usize,
+        max_len: usize,
+        sampling_k: usize,
     ) -> Result<Array2<i64>> {
         let mut generated_tokens: Vec<i64> = Vec::new();
         let mut current_hidden = initial_hidden.clone();
         let mut total_seq_len = initial_seq_len;
-
-        let min_len = config.min_len.max(10);
-        let max_len = config.max_len.min(500);
 
         for step in 0..max_len {
             // Get logits
             let logits = self.get_logits(&current_hidden)?;
 
             // Top-K sampling
-            let token_id = top_k_sample(&logits.row(0).to_vec(), config.sampling_k);
+            let token_id = top_k_sample(&logits.row(0).to_vec(), sampling_k);
 
             // Check for EOS
             if token_id == EOS_TOKEN && step >= min_len {

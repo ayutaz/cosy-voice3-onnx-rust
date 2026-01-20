@@ -30,14 +30,26 @@ impl CosyVoiceEngine {
         info!("Loading CosyVoice3 models from {:?}", model_dir);
 
         // Load tokenizer
+        // Prefer CosyVoice-BlankEN directory (has merges.txt for proper BPE)
         debug!("Loading tokenizer...");
-        let tokenizer_path = model_dir.join(model_files::QWEN2_VOCAB);
-        let tokenizer = if tokenizer_path.exists() {
-            Qwen2Tokenizer::from_vocab_file(&tokenizer_path, None)?
+        let parent_dir = model_dir.parent().unwrap_or(model_dir);
+        let blank_en_dir = parent_dir.join("CosyVoice-BlankEN");
+        let tokenizer = if blank_en_dir.exists() {
+            let vocab_path = blank_en_dir.join("vocab.json");
+            info!("Loading tokenizer from {:?}", vocab_path);
+            Qwen2Tokenizer::from_vocab_file(&vocab_path, None)?
         } else {
-            // Try loading from HuggingFace format
-            let hf_path = model_dir.join("tokenizer.json");
-            Qwen2Tokenizer::from_file(&hf_path)?
+            // Fallback to onnx directory (may not have merges.txt)
+            let tokenizer_path = model_dir.join(model_files::QWEN2_VOCAB);
+            if tokenizer_path.exists() {
+                info!("Loading tokenizer from {:?} (fallback, may lack merges)", tokenizer_path);
+                Qwen2Tokenizer::from_vocab_file(&tokenizer_path, None)?
+            } else {
+                // Try loading from HuggingFace format
+                let hf_path = model_dir.join("tokenizer.json");
+                info!("Loading tokenizer from {:?}", hf_path);
+                Qwen2Tokenizer::from_file(&hf_path)?
+            }
         };
 
         // Load Campplus (in parent directory)
@@ -109,7 +121,7 @@ impl CosyVoiceEngine {
             .map(|&x| x as i64)
             .collect();
 
-        debug!(
+        info!(
             "Text tokens: {}, Prompt text tokens: {}",
             text_tokens.len(),
             prompt_text_tokens.len()
@@ -124,7 +136,7 @@ impl CosyVoiceEngine {
         // 3. Tokenize prompt speech
         debug!("Tokenizing prompt speech...");
         let prompt_speech_tokens = self.speech_tokenizer.tokenize(prompt_audio, SAMPLE_RATE)?;
-        debug!("Prompt speech tokens: {}", prompt_speech_tokens.shape()[1]);
+        info!("Prompt speech tokens: {}", prompt_speech_tokens.shape()[1]);
 
         // 4. Generate speech tokens with LLM
         debug!("Generating speech tokens...");
@@ -134,12 +146,20 @@ impl CosyVoiceEngine {
             &prompt_speech_tokens,
             config,
         )?;
-        debug!("Generated {} speech tokens", speech_tokens.shape()[1]);
+        info!("Generated {} speech tokens", speech_tokens.shape()[1]);
 
         // 5. Extract prompt mel for conditioning
+        // Python互換: extract() -> [80, frames] -> transpose -> [frames, 80] -> batch -> [1, frames, 80]
         debug!("Extracting prompt mel...");
-        let prompt_mel = self.mel_extractor.extract(prompt_audio);
-        let prompt_mel_3d = prompt_mel.insert_axis(Axis(0));
+        let prompt_mel = self.mel_extractor.extract(prompt_audio); // [80, frames]
+        let prompt_mel_t = prompt_mel.t().to_owned(); // [frames, 80]
+        let prompt_mel_3d = prompt_mel_t.insert_axis(Axis(0)); // [1, frames, 80]
+        info!(
+            "Prompt mel shape: [{}, {}, {}]",
+            prompt_mel_3d.shape()[0],
+            prompt_mel_3d.shape()[1],
+            prompt_mel_3d.shape()[2]
+        );
 
         // 6. Generate mel with Flow
         debug!("Generating mel spectrogram with Flow...");
@@ -150,7 +170,7 @@ impl CosyVoiceEngine {
             Some(&prompt_mel_3d),
             config.flow_timesteps,
         )?;
-        debug!(
+        info!(
             "Generated mel spectrogram: [{}, {}, {}], range: [{:.4}, {:.4}], mean: {:.4}",
             mel.shape()[0],
             mel.shape()[1],

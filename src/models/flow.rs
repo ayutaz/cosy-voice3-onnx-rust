@@ -55,7 +55,7 @@ impl FlowInference {
     /// * `speech_tokens` - Speech tokens with shape [batch, seq_len]
     /// * `speaker_embedding` - Normalized speaker embedding [batch, 192]
     /// * `prompt_tokens` - Optional prompt speech tokens [batch, prompt_seq_len]
-    /// * `prompt_mel` - Optional prompt mel for conditioning [batch, 80, prompt_len]
+    /// * `prompt_mel` - Optional prompt mel for conditioning [batch, frames, 80] (Python互換)
     /// * `n_timesteps` - Number of Euler solver timesteps
     ///
     /// # Returns
@@ -109,18 +109,31 @@ impl FlowInference {
         let mu = h.clone().permuted_axes([0, 2, 1]);
 
         // 5. Prepare condition (prompt mel resized to mel_len1, or zeros)
+        // prompt_mel is [batch, frames, 80], transpose to [batch, 80, frames] for cond
         let mut cond = Array3::zeros((batch, 80, mel_len));
         if let Some(prompt) = prompt_mel {
             if mel_len1 > 0 {
-                let src_len = prompt.shape()[2];
-                // Simple linear interpolation for resizing
+                // Transpose from [batch, frames, 80] to [batch, 80, frames]
+                let prompt_t = prompt.clone().permuted_axes([0, 2, 1]);
+                let src_len = prompt_t.shape()[2]; // frames
+
+                // scipy.ndimage.zoom相当のリサイズ（線形補間）
                 for b in 0..batch {
                     for i in 0..80 {
                         for j in 0..mel_len1 {
-                            // Map target index to source index
-                            let src_idx = (j as f32 * src_len as f32 / mel_len1 as f32) as usize;
-                            let src_idx = src_idx.min(src_len - 1);
-                            cond[[b, i, j]] = prompt[[b, i, src_idx]];
+                            // Map target index to source position with linear interpolation
+                            let src_pos = if mel_len1 > 1 {
+                                j as f32 * (src_len - 1) as f32 / (mel_len1 - 1) as f32
+                            } else {
+                                0.0
+                            };
+                            let src_idx0 = (src_pos.floor() as usize).min(src_len - 1);
+                            let src_idx1 = (src_idx0 + 1).min(src_len - 1);
+                            let frac = src_pos - src_pos.floor();
+
+                            // 線形補間
+                            cond[[b, i, j]] = prompt_t[[b, i, src_idx0]] * (1.0 - frac)
+                                + prompt_t[[b, i, src_idx1]] * frac;
                         }
                     }
                 }
