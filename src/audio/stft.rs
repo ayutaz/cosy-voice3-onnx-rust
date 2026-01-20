@@ -111,9 +111,9 @@ impl StftProcessor {
             }
 
             // Perform IFFT in-place
+            // rustfft doesn't normalize, but numpy.fft.irfft DOES normalize by 1/n_fft
+            // We need to apply the same normalization
             ifft.process(&mut spectrum);
-
-            // Scale by 1/n_fft (rustfft doesn't normalize)
             let scale = 1.0 / self.n_fft as f32;
 
             // Overlap-add with window

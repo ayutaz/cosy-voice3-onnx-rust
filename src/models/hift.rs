@@ -55,17 +55,37 @@ impl HiftVocoder {
     /// # Returns
     /// * Audio waveform samples
     pub fn synthesize(&mut self, mel: &Array3<f32>) -> Result<Vec<f32>> {
-        let mel_len = mel.shape()[2];
+        let _mel_len = mel.shape()[2];
 
         // 1. Predict F0
         let f0 = self.predict_f0(mel)?;
+        tracing::debug!(
+            "F0: shape [{}, {}], range: [{:.4}, {:.4}]",
+            f0.shape()[0], f0.shape()[1],
+            f0.iter().cloned().fold(f32::INFINITY, f32::min),
+            f0.iter().cloned().fold(f32::NEG_INFINITY, f32::max)
+        );
 
         // 2. Generate source signal from F0
         let source = self.generate_source(&f0)?;
+        tracing::debug!(
+            "Source: shape [{}, {}], range: [{:.8}, {:.8}], RMS: {:.8}",
+            source.shape()[0], source.shape()[1],
+            source.iter().cloned().fold(f32::INFINITY, f32::min),
+            source.iter().cloned().fold(f32::NEG_INFINITY, f32::max),
+            (source.iter().map(|x| x * x).sum::<f32>() / source.len() as f32).sqrt()
+        );
 
         // 3. Apply STFT to source
         let source_vec: Vec<f32> = source.iter().cloned().collect();
         let source_stft = self.stft_processor.stft_for_onnx(&source_vec);
+        tracing::debug!(
+            "Source STFT: shape [{}, {}], range: [{:.8}, {:.8}], RMS: {:.8}",
+            source_stft.shape()[0], source_stft.shape()[1],
+            source_stft.iter().cloned().fold(f32::INFINITY, f32::min),
+            source_stft.iter().cloned().fold(f32::NEG_INFINITY, f32::max),
+            (source_stft.iter().map(|x| x * x).sum::<f32>() / source_stft.len() as f32).sqrt()
+        );
 
         // Reshape for ONNX: [batch, 2*(n_fft/2+1), stft_frames]
         let stft_frames = source_stft.shape()[1];
@@ -82,24 +102,40 @@ impl HiftVocoder {
         ])?;
 
         // Extract magnitude and phase (two separate outputs)
+        // Note: ONNX model already applies exp() to magnitude and sin() to phase internally
+        // (see export_hift_onnx.py lines 124-125)
+        // So we use the outputs directly without additional transformations
         let magnitude_raw = &outputs[0]; // [batch, 9, out_len]
         let phase_raw = &outputs[1]; // [batch, 9, out_len]
 
         let freq_bins = magnitude_raw.shape()[1];
         let out_frames = magnitude_raw.shape()[2];
 
-        // Process magnitude (apply exp) and phase (apply sin)
+        // Copy magnitude and phase (no additional transformation needed)
         let mut magnitude = Array2::zeros((freq_bins, out_frames));
         let mut phase = Array2::zeros((freq_bins, out_frames));
 
         for i in 0..freq_bins {
             for j in 0..out_frames {
-                // Magnitude: exp(magnitude_raw)
-                magnitude[[i, j]] = magnitude_raw[[0, i, j]].exp();
-                // Phase: sin(phase_raw)
-                phase[[i, j]] = phase_raw[[0, i, j]].sin();
+                magnitude[[i, j]] = magnitude_raw[[0, i, j]];
+                phase[[i, j]] = phase_raw[[0, i, j]];
             }
         }
+
+        tracing::debug!(
+            "Magnitude: shape [{}, {}], range: [{:.8}, {:.8}], mean: {:.8}",
+            magnitude.shape()[0], magnitude.shape()[1],
+            magnitude.iter().cloned().fold(f32::INFINITY, f32::min),
+            magnitude.iter().cloned().fold(f32::NEG_INFINITY, f32::max),
+            magnitude.iter().sum::<f32>() / magnitude.len() as f32
+        );
+        tracing::debug!(
+            "Phase: shape [{}, {}], range: [{:.8}, {:.8}], mean: {:.8}",
+            phase.shape()[0], phase.shape()[1],
+            phase.iter().cloned().fold(f32::INFINITY, f32::min),
+            phase.iter().cloned().fold(f32::NEG_INFINITY, f32::max),
+            phase.iter().sum::<f32>() / phase.len() as f32
+        );
 
         // 5. ISTFT to reconstruct waveform
         let audio = self.stft_processor.istft_from_mag_phase(&magnitude, &phase);

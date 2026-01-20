@@ -54,6 +54,7 @@ impl FlowInference {
     /// # Arguments
     /// * `speech_tokens` - Speech tokens with shape [batch, seq_len]
     /// * `speaker_embedding` - Normalized speaker embedding [batch, 192]
+    /// * `prompt_tokens` - Optional prompt speech tokens [batch, prompt_seq_len]
     /// * `prompt_mel` - Optional prompt mel for conditioning [batch, 80, prompt_len]
     /// * `n_timesteps` - Number of Euler solver timesteps
     ///
@@ -63,52 +64,81 @@ impl FlowInference {
         &mut self,
         speech_tokens: &Array2<i64>,
         speaker_embedding: &Array2<f32>,
+        prompt_tokens: Option<&Array2<i64>>,
         prompt_mel: Option<&Array3<f32>>,
         n_timesteps: usize,
     ) -> Result<Array3<f32>> {
         let batch = speech_tokens.shape()[0];
-        let seq_len = speech_tokens.shape()[1];
 
-        // 1. Token embedding
-        let token_embed = self.embed_tokens(speech_tokens)?;
+        // Concatenate prompt_tokens and speech_tokens if prompt is provided
+        let (all_tokens, prompt_token_len) = match prompt_tokens {
+            Some(prompt) => {
+                let prompt_len = prompt.shape()[1];
+                let speech_len = speech_tokens.shape()[1];
+                let mut combined = Array2::zeros((batch, prompt_len + speech_len));
+                for b in 0..batch {
+                    for i in 0..prompt_len {
+                        combined[[b, i]] = prompt[[b, i]];
+                    }
+                    for i in 0..speech_len {
+                        combined[[b, prompt_len + i]] = speech_tokens[[b, i]];
+                    }
+                }
+                (combined, prompt_len)
+            }
+            None => (speech_tokens.clone(), 0),
+        };
+
+        // 1. Token embedding (with combined tokens)
+        let token_embed = self.embed_tokens(&all_tokens)?;
 
         // 2. Speaker projection
         let spk_proj = self.project_speaker(speaker_embedding)?;
 
         // 3. Pre-lookahead (with repeat interleave)
         let h = self.pre_lookahead(&token_embed)?;
-        let mel_len = h.shape()[1]; // After repeat interleave
+        let mel_len = h.shape()[1]; // After repeat interleave (token_mel_ratio=2)
+
+        // Calculate mel lengths for prompt and generated parts
+        let token_mel_ratio = 2;
+        let mel_len1 = prompt_token_len * token_mel_ratio; // Prompt mel length
+        let mel_len2 = mel_len - mel_len1; // Generated mel length
 
         // 4. Prepare mu (target features from pre-lookahead output)
         // Transpose h from [batch, mel_len, dim] to [batch, dim, mel_len]
         let mu = h.clone().permuted_axes([0, 2, 1]);
-        // Take only first 80 dims for mel
-        let mu = mu.slice(ndarray::s![.., ..80, ..]).to_owned();
 
-        // 5. Prepare condition (prompt mel or zeros)
-        let cond = match prompt_mel {
-            Some(prompt) => {
-                // Pad or concatenate prompt mel to match mel_len
-                let prompt_len = prompt.shape()[2];
-                let mut cond = Array3::zeros((batch, 80, mel_len));
-                let copy_len = prompt_len.min(mel_len);
+        // 5. Prepare condition (prompt mel resized to mel_len1, or zeros)
+        let mut cond = Array3::zeros((batch, 80, mel_len));
+        if let Some(prompt) = prompt_mel {
+            if mel_len1 > 0 {
+                let src_len = prompt.shape()[2];
+                // Simple linear interpolation for resizing
                 for b in 0..batch {
                     for i in 0..80 {
-                        for j in 0..copy_len {
-                            cond[[b, i, j]] = prompt[[b, i, j]];
+                        for j in 0..mel_len1 {
+                            // Map target index to source index
+                            let src_idx = (j as f32 * src_len as f32 / mel_len1 as f32) as usize;
+                            let src_idx = src_idx.min(src_len - 1);
+                            cond[[b, i, j]] = prompt[[b, i, src_idx]];
                         }
                     }
                 }
-                cond
             }
-            None => Array3::zeros((batch, 80, mel_len)),
-        };
+        }
 
         // 6. Create mask (all ones for valid positions)
         let mask = Array3::ones((batch, 1, mel_len));
 
         // 7. Euler solver
-        let mel = self.euler_solve(&mu, &spk_proj, &cond, &mask, n_timesteps)?;
+        let full_mel = self.euler_solve(&mu, &spk_proj, &cond, &mask, n_timesteps)?;
+
+        // 8. Extract only the generated portion (exclude prompt)
+        let mel = if mel_len1 > 0 {
+            full_mel.slice(ndarray::s![.., .., mel_len1..]).to_owned()
+        } else {
+            full_mel
+        };
 
         Ok(mel)
     }
@@ -161,12 +191,15 @@ impl FlowInference {
         mask: &Array3<f32>,
         n_timesteps: usize,
     ) -> Result<Array3<f32>> {
-        let mel_bins = mu.shape()[1];
+        let mel_bins = 80; // Fixed: mel spectrogram always has 80 bins
         let mel_len = mu.shape()[2];
 
-        // Initialize x with noise (batch=1)
+        // Initialize x with standard normal noise (batch=1)
+        // Using Box-Muller transform: Z = sqrt(-2*ln(U1)) * cos(2*pi*U2)
         let x_single = Array3::from_shape_fn((1, mel_bins, mel_len), |_| {
-            rand::random::<f32>() * 2.0 - 1.0 // Uniform [-1, 1]
+            let u1: f32 = rand::random::<f32>().max(1e-10); // Avoid log(0)
+            let u2: f32 = rand::random();
+            (-2.0 * u1.ln()).sqrt() * (2.0 * std::f32::consts::PI * u2).cos()
         });
 
         // Duplicate to batch=2 for estimator model

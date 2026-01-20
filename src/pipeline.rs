@@ -146,14 +146,18 @@ impl CosyVoiceEngine {
         let mel = self.flow.generate_mel(
             &speech_tokens,
             &speaker_embedding,
+            Some(&prompt_speech_tokens),
             Some(&prompt_mel_3d),
             config.flow_timesteps,
         )?;
         debug!(
-            "Generated mel spectrogram: [{}, {}, {}]",
+            "Generated mel spectrogram: [{}, {}, {}], range: [{:.4}, {:.4}], mean: {:.4}",
             mel.shape()[0],
             mel.shape()[1],
-            mel.shape()[2]
+            mel.shape()[2],
+            mel.iter().cloned().fold(f32::INFINITY, f32::min),
+            mel.iter().cloned().fold(f32::NEG_INFINITY, f32::max),
+            mel.iter().sum::<f32>() / mel.len() as f32
         );
 
         // 7. Synthesize audio with HiFT
