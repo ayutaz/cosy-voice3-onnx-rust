@@ -45,7 +45,7 @@ fn test_full_pipeline_zero_shot() {
         return;
     }
 
-    let engine = CosyVoiceEngine::load(model_dir, false).expect("Failed to load engine");
+    let mut engine = CosyVoiceEngine::load(model_dir, false).expect("Failed to load engine");
 
     // Use silence as prompt (would need real audio for proper test)
     let prompt_audio = vec![0.0f32; 24000];

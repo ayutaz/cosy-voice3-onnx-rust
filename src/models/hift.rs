@@ -140,8 +140,26 @@ impl HiftVocoder {
         // 5. ISTFT to reconstruct waveform
         let audio = self.stft_processor.istft_from_mag_phase(&magnitude, &phase);
 
-        // Clamp output
-        let audio: Vec<f32> = audio.iter().map(|&x| x.clamp(-0.99, 0.99)).collect();
+        // Find peak amplitude for logging and normalization
+        let peak = audio
+            .iter()
+            .map(|&x| x.abs())
+            .fold(0.0f32, f32::max);
+
+        tracing::debug!(
+            "ISTFT output: {} samples, peak amplitude: {:.4}",
+            audio.len(),
+            peak
+        );
+
+        // Normalize if peak exceeds threshold to prevent clipping
+        let audio: Vec<f32> = if peak > 0.95 {
+            let scale = 0.95 / peak;
+            tracing::debug!("Normalizing audio by factor: {:.4}", scale);
+            audio.iter().map(|&x| x * scale).collect()
+        } else {
+            audio
+        };
 
         Ok(audio)
     }

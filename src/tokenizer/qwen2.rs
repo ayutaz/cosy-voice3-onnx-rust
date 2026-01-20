@@ -208,7 +208,9 @@ mod tests {
         vocab.insert("world".to_string(), 1);
         vocab.insert("<|endoftext|>".to_string(), 2);
 
-        let tokenizer = Qwen2Tokenizer::build_tokenizer_from_vocab(&vocab);
+        // Use empty merges for simple test
+        let merges: Vec<(String, String)> = vec![];
+        let tokenizer = Qwen2Tokenizer::build_tokenizer_from_vocab_and_merges(&vocab, merges);
         assert!(tokenizer.is_ok());
     }
 
